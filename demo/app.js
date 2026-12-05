@@ -29,8 +29,9 @@
     paidTopic: "0x060bb954af967ecb7aa08a0072a7f8fe308ceee2f5d15f4a9d4a5275a5fe79e9",
     invoices: [
       { v: "v2", n: 1, contract: V2, orderId: "0x7ba5bd9052fda0850c42149a35efe5e7b24ad274a4434755cda690c3280a04aa", note: "v2 · Paid by the agent (approve path)" },
-      { v: "v2", n: 2, contract: V2, orderId: "0x75867a4071dd3a1d56ff22183e5b222f5cdf3c4011ff5aabf202af4e8fc2e22c", note: "v2 · Blocked by the per-payee cap: 1.25 already paid today + 0.75 would exceed the 1.50 tUSD8/day per-payee cap" },
+      { v: "v2", n: 2, contract: V2, orderId: "0x75867a4071dd3a1d56ff22183e5b222f5cdf3c4011ff5aabf202af4e8fc2e22c", note: "v2 · Blocked by the per-payee cap: 1.25 already paid today + 0.75 would exceed the 1.50 tUSD8/day per-payee cap (its expiry has since passed)" },
       { v: "v2", n: 3, contract: V2, orderId: "0x87ce7fb2e9983c50b39eae06eb8d794d72b2e0bdff76860aa673b78d5e729ca9", note: "v2 · Paid gasless (EIP-3009) — lands exactly at the per-payee cap" },
+      { v: "v2", n: 4, contract: V2, orderId: "0xb33686e7a3eb4030ee489f16733ff9eed04a48ca92daa0d58112179423ad0939", note: "v2 · Live demo invoice (created 5 Dec 2026 with a long expiry) — kept unpaid so the pay panel below always has a payable invoice" },
       { v: "v1", n: 1, contract: V1, orderId: "0x07671c88b5d222242921494fa102beecf542efc654c9152f83b39b05e2064dc9", note: "v1 · Paid by the agent (approve path)" },
       { v: "v1", n: 2, contract: V1, orderId: "0xdd36fb6695f3f3b84380ed10701fc40a8f190a4c180cdacde783d3321f4cef8d", note: "v1 · Created as the over-cap proof (per-transaction cap)" },
       { v: "v1", n: 3, contract: V1, orderId: "0x107d685b386d19c3a39e05315cc271a698d90c0c8af1d202af1a95185a656603", note: "v1 · Paid gasless (EIP-3009 signature, relayed by the agent)" }
@@ -612,6 +613,12 @@
     var box = $("pay-list");
     if (!box) return;
     var unpaid = state.invoices.filter(function (x) { return x.v === "v2" && !x.receipt.paid; });
+    var nowSec = Math.floor(Date.now() / 1000);
+    unpaid.sort(function (a, b) {
+      var ea = Number(a.data.expiry) <= nowSec ? 1 : 0;
+      var eb = Number(b.data.expiry) <= nowSec ? 1 : 0;
+      return ea - eb; // payable (unexpired) invoices first, expired ones last
+    });
     var html = "";
     if (!state.wallet) {
       html += '<p class="kv">Connect a wallet above to pay. ' +
@@ -624,11 +631,14 @@
     var isOwnerWallet = !!state.wallet && state.wallet.toLowerCase() === CONFIG.owner.toLowerCase();
     unpaid.forEach(function (x, i) {
       var auth = gaslessStore()[x.orderId];
-      var signDis = isOwnerWallet ? "" : " disabled";
-      var relayDis = state.walletCanPay && auth ? "" : " disabled";
+      var expired = Number(x.data.expiry) <= nowSec;
+      var signDis = isOwnerWallet && !expired ? "" : " disabled";
+      var relayDis = state.walletCanPay && auth && !expired ? "" : " disabled";
+      var payDis = state.walletCanPay && !expired ? "" : " disabled";
       html += '<p class="kv">Invoice v2 #' + x.n + " · <b>" + C.fmtTUSD8(x.data.amount) + " tUSD8</b> to " +
-        esc(x.data.payeeName) + ' <button type="button" data-pay="' + i + '"' +
-        (state.walletCanPay ? "" : " disabled") + ">Pay</button>" +
+        esc(x.data.payeeName) +
+        (expired ? ' · <b>Expired</b> ' + C.fmtTime(x.data.expiry) : ' · payable until ' + C.fmtTime(x.data.expiry)) +
+        ' <button type="button" data-pay="' + i + '"' + payDis + ">Pay</button>" +
         ' <button type="button" data-sign="' + i + '"' + signDis + ">Sign gasless (owner)</button>" +
         ' <button type="button" data-relay="' + i + '"' + relayDis + ">Relay gasless (agent)</button></p>";
       if (auth) {
