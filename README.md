@@ -70,9 +70,19 @@ merchant, and **pay an invoice** (enabled only when the connected wallet holds a
 active agent session). It also includes **owner session management**: the contract
 owner's wallet can **grant or revoke agent sessions** (per-tx / daily / per-payee
 caps + expiry) and **set the per-session payee allowlist** from the same panel —
-every other wallet sees those controls disabled. The page never holds a key; your wallet signs everything,
+every other wallet sees those controls disabled. The panel also runs the
+**gasless EIP-3009 flow** end to end: the owner wallet signs a
+`ReceiveWithAuthorization` off-chain (no transaction, no gas) and the agent
+wallet relays it with `payInvoiceWithAuthorization`. The page never holds a key; your wallet signs everything,
 and every write is pre-flighted with `eth_call` so a contract revert is explained
 in plain words before you sign.
+
+## For builders — reuse the pattern
+
+The design behind PaySure (Confirmation of Payee registry + session budgets +
+exact-amount invoices) is documented as a reusable pattern in
+[docs/confirmation-of-payee-pattern.md](docs/confirmation-of-payee-pattern.md),
+with an integration guide, security considerations, and honest limitations.
 
 ## Architecture
 
