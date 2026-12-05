@@ -621,11 +621,25 @@
         "Roles in one line: the <b>payee</b> registers its name · any <b>merchant</b> creates invoices · only the wallet the <b>owner</b> granted a session to (the agent) can pay them, inside its caps.</p>";
     }
     if (!unpaid.length) html += '<p class="kv">No unpaid v2 invoices right now.</p>';
+    var isOwnerWallet = !!state.wallet && state.wallet.toLowerCase() === CONFIG.owner.toLowerCase();
     unpaid.forEach(function (x, i) {
+      var auth = gaslessStore()[x.orderId];
+      var signDis = isOwnerWallet ? "" : " disabled";
+      var relayDis = state.walletCanPay && auth ? "" : " disabled";
       html += '<p class="kv">Invoice v2 #' + x.n + " · <b>" + C.fmtTUSD8(x.data.amount) + " tUSD8</b> to " +
         esc(x.data.payeeName) + ' <button type="button" data-pay="' + i + '"' +
-        (state.walletCanPay ? "" : " disabled") + ">Pay</button></p>";
+        (state.walletCanPay ? "" : " disabled") + ">Pay</button>" +
+        ' <button type="button" data-sign="' + i + '"' + signDis + ">Sign gasless (owner)</button>" +
+        ' <button type="button" data-relay="' + i + '"' + relayDis + ">Relay gasless (agent)</button></p>";
+      if (auth) {
+        html += '<p class="kv">Owner authorization for this invoice is signed and held in this page · valid until ' +
+          C.fmtTime(auth.validBefore) + ".</p>";
+      }
     });
+    if (unpaid.length) {
+      html += '<p class="kv">Gasless (EIP-3009) is a two-wallet flow: the <b>owner</b> signs an authorization off-chain — no transaction, no gas — ' +
+        "and the <b>agent</b> relays it on-chain. Sign with the owner wallet first, then relay with the agent wallet; a wallet that is both owner and agent can do both steps.</p>";
+    }
     html += '<div id="pay-result" class="result"></div>';
     box.innerHTML = html;
     box.querySelectorAll("[data-pay]").forEach(function (btn) {
@@ -637,6 +651,89 @@
           .catch(function () { /* reason already rendered */ });
       });
     });
+    box.querySelectorAll("[data-sign]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        onSignGasless(unpaid[Number(btn.getAttribute("data-sign"))]);
+      });
+    });
+    box.querySelectorAll("[data-relay]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        onRelayGasless(unpaid[Number(btn.getAttribute("data-relay"))]);
+      });
+    });
+  }
+
+  // ---- Gasless payment (EIP-3009): owner signs off-chain, agent relays -------
+  function gaslessStore() {
+    if (!state.gaslessAuth) state.gaslessAuth = {};
+    return state.gaslessAuth;
+  }
+
+  function authorizationNonceOf(orderId) {
+    var data = C.encodeCall("authorizationNonce(bytes32)", [{ type: "bytes32", value: orderId }]);
+    return ethCall(CONFIG.invoicePay, data);
+  }
+
+  function onSignGasless(x) {
+    var box = $("pay-result");
+    box.innerHTML = '<p class="loading">Reading the authorization nonce and asking your wallet to sign…</p>';
+    authorizationNonceOf(x.orderId).then(function (nonce) {
+      var validBefore = Math.floor(Date.now() / 1000) + 3600;
+      var typedData = {
+        types: {
+          EIP712Domain: [
+            { name: "name", type: "string" }, { name: "version", type: "string" },
+            { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "address" }
+          ],
+          ReceiveWithAuthorization: [
+            { name: "from", type: "address" }, { name: "to", type: "address" },
+            { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" },
+            { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }
+          ]
+        },
+        primaryType: "ReceiveWithAuthorization",
+        domain: { name: "tUSD8", version: "2", chainId: CONFIG.chainId, verifyingContract: CONFIG.tusd8 },
+        message: {
+          from: CONFIG.owner, to: CONFIG.invoicePay, value: x.data.amount.toString(),
+          validAfter: "0", validBefore: String(validBefore), nonce: nonce
+        }
+      };
+      return window.ethereum.request({
+        method: "eth_signTypedData_v4",
+        params: [state.wallet, JSON.stringify(typedData)]
+      }).then(function (sig) {
+        var r = "0x" + sig.slice(2, 66), s = "0x" + sig.slice(66, 130), v = parseInt(sig.slice(130, 132), 16);
+        gaslessStore()[x.orderId] = { validAfter: 0n, validBefore: BigInt(validBefore), v: v, r: r, s: s };
+        renderPayPanel();
+        var out = $("pay-result");
+        out.innerHTML = '<p class="kv ok">Authorization signed by the owner for invoice v2 #' + x.n +
+          " — the owner sent no transaction and paid no gas.</p>" +
+          '<p class="kv">Nonce <span class="mono">' + esc(nonce.slice(0, 14)) + "…</span> · valid until " +
+          C.fmtTime(BigInt(validBefore)) + '. Now connect the <b>agent</b> wallet and press “Relay gasless (agent)” for this invoice.</p>' +
+          '<p class="kv mono">' + esc(sig) + "</p>";
+      });
+    }).catch(function (e) {
+      box.innerHTML = '<p class="err">Signing failed: ' + esc(e && e.message ? e.message : String(e)) + "</p>";
+    });
+  }
+
+  function onRelayGasless(x) {
+    var box = $("pay-result");
+    var a = gaslessStore()[x.orderId];
+    if (!a) {
+      box.innerHTML = '<p class="err">No signed authorization for this invoice yet — the owner signs first (step 1).</p>';
+      return;
+    }
+    var data = C.encodeCall("payInvoiceWithAuthorization(bytes32,uint256,uint256,uint256,uint8,bytes32,bytes32)", [
+      { type: "bytes32", value: x.orderId }, { type: "uint256", value: x.data.amount },
+      { type: "uint256", value: a.validAfter }, { type: "uint256", value: a.validBefore },
+      { type: "uint256", value: BigInt(a.v) }, { type: "bytes32", value: a.r }, { type: "bytes32", value: a.s }
+    ]);
+    walletSend(CONFIG.invoicePay, data, box).then(function () {
+      delete gaslessStore()[x.orderId];
+      box.innerHTML += '<p class="kv">Gasless payment relayed — the invoice is paid and the owner never sent a transaction.</p>';
+      loadAll();
+    }).catch(function () { /* reason already rendered */ });
   }
 
   // ---- Session management (owner only; controls stay disabled otherwise) ---
