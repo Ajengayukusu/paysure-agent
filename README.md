@@ -73,7 +73,10 @@ caps + expiry) and **set the per-session payee allowlist** from the same panel â
 every other wallet sees those controls disabled. The panel also runs the
 **gasless EIP-3009 flow** end to end: the owner wallet signs a
 `ReceiveWithAuthorization` off-chain (no transaction, no gas) and the agent
-wallet relays it with `payInvoiceWithAuthorization`. The page never holds a key; your wallet signs everything,
+wallet relays it with `payInvoiceWithAuthorization`. Every unpaid invoice in the
+panel also carries a **payment-request link** (`?invoice=<orderId>`): opening it
+loads that invoice from chain, shows its paid/unpaid status, and highlights its
+pay row â€” a merchant can send the link to whoever should pay. The page never holds a key; your wallet signs everything,
 and every write is pre-flighted with `eth_call` so a contract revert is explained
 in plain words before you sign.
 
