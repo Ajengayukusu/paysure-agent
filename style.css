@@ -65,6 +65,7 @@ button:disabled { background: #e8edea; color: #84948a; border-color: #c3cec7; cu
 .loading { color: #5a6a61; }
 .err { color: #b3261e; }
 .kv { font-size: 14px; margin: 2px 0; }
+.focusrow { background: #faf3da; border-left: 3px solid #0d5c36; padding: 4px 8px; }
 .kv b { font-weight: 600; }
 .receipt { border-top: 1px solid #edf0ee; padding: 10px 0; }
 .receipt:first-child { border-top: none; }
