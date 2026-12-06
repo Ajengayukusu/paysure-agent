@@ -40,6 +40,12 @@
 
   var state = { latest: 0, finalized: 0, session: null, spentToPayee: 0n, invoices: [], wallet: null };
 
+  // Payment-request links: ?invoice=<orderId> focuses that invoice's pay row.
+  var LINK_ORDER_ID = null;
+  try { LINK_ORDER_ID = new URLSearchParams(window.location.search).get("invoice"); } catch (e) { /* no query string */ }
+  if (LINK_ORDER_ID && !/^0x[0-9a-fA-F]{64}$/.test(LINK_ORDER_ID)) LINK_ORDER_ID = null;
+  if (LINK_ORDER_ID) LINK_ORDER_ID = LINK_ORDER_ID.toLowerCase();
+
   function $(id) { return document.getElementById(id); }
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (ch) {
@@ -594,7 +600,9 @@
       return walletSend(CONFIG.invoicePay, data, box).then(function () {
         box.innerHTML += '<p class="kv">Invoice created · order ID <span class="mono">' + esc(orderId) +
           "</span> · " + C.fmtTUSD8(amount) + ' tUSD8 to “' + esc(name) +
-          '”. The session agent can now pay it from this page (with the agent wallet) or any client.</p>';
+          '”. The session agent can now pay it from this page (with the agent wallet) or any client.</p>' +
+          '<p class="kv">Payment-request link for this invoice: <span class="mono">' + esc(paymentLink(orderId)) +
+          "</span> — anyone opening it lands on this invoice's pay row.</p>";
       });
     }).catch(function () { /* reason already rendered */ });
   }
@@ -619,7 +627,30 @@
       var eb = Number(b.data.expiry) <= nowSec ? 1 : 0;
       return ea - eb; // payable (unexpired) invoices first, expired ones last
     });
+    var rows = unpaid.slice();
+    var focusId = null;
+    if (LINK_ORDER_ID && state.linkStatus === "unpaid" && state.focusInvoice) {
+      var dup = rows.some(function (x) { return x.orderId.toLowerCase() === LINK_ORDER_ID; });
+      if (!dup) rows.unshift(state.focusInvoice);
+      focusId = LINK_ORDER_ID;
+    }
     var html = "";
+    if (LINK_ORDER_ID) {
+      if (!state.linkStatus) {
+        html += '<p class="kv">Payment-request link: looking up invoice <span class="mono">' +
+          esc(LINK_ORDER_ID.slice(0, 14)) + "…</span> on the v2 contract…</p>";
+      } else if (state.linkStatus === "missing") {
+        html += '<p class="kv err">Payment-request link: no invoice with ID <span class="mono">' +
+          esc(LINK_ORDER_ID.slice(0, 14)) + "…</span> exists on the v2 contract.</p>";
+      } else if (state.linkStatus === "paid") {
+        html += '<p class="kv ok">Payment-request link: this invoice (' + C.fmtTUSD8(state.focusInvoice.data.amount) +
+          " tUSD8 to " + esc(state.focusInvoice.data.payeeName) + ") is already paid — its receipt is in section 5.</p>";
+      } else {
+        html += '<p class="kv ok">Payment-request link: ' + C.fmtTUSD8(state.focusInvoice.data.amount) +
+          " tUSD8 to " + esc(state.focusInvoice.data.payeeName) +
+          " — unpaid. Its pay row is highlighted below; the session agent wallet can pay it.</p>";
+      }
+    }
     if (!state.wallet) {
       html += '<p class="kv">Connect a wallet above to pay. ' +
         "Roles in one line: the <b>payee</b> registers its name · any <b>merchant</b> creates invoices · only the wallet the <b>owner</b> granted a session to (the agent) can pay them, inside its caps.</p>";
@@ -627,26 +658,29 @@
       html += '<p class="kv">Your connected wallet holds <b>no active agent session</b> on the v2 contract, so Pay stays disabled. ' +
         "Roles in one line: the <b>payee</b> registers its name · any <b>merchant</b> creates invoices · only the wallet the <b>owner</b> granted a session to (the agent) can pay them, inside its caps.</p>";
     }
-    if (!unpaid.length) html += '<p class="kv">No unpaid v2 invoices right now.</p>';
+    if (!rows.length) html += '<p class="kv">No unpaid v2 invoices right now.</p>';
     var isOwnerWallet = !!state.wallet && state.wallet.toLowerCase() === CONFIG.owner.toLowerCase();
-    unpaid.forEach(function (x, i) {
+    rows.forEach(function (x, i) {
       var auth = gaslessStore()[x.orderId];
       var expired = Number(x.data.expiry) <= nowSec;
       var signDis = isOwnerWallet && !expired ? "" : " disabled";
       var relayDis = state.walletCanPay && auth && !expired ? "" : " disabled";
       var payDis = state.walletCanPay && !expired ? "" : " disabled";
-      html += '<p class="kv">Invoice v2 #' + x.n + " · <b>" + C.fmtTUSD8(x.data.amount) + " tUSD8</b> to " +
+      var isFocus = !!focusId && x.orderId.toLowerCase() === focusId;
+      html += '<p class="kv' + (isFocus ? " focusrow" : "") + '">' +
+        (x.label ? esc(x.label) : "Invoice v2 #" + x.n) + " · <b>" + C.fmtTUSD8(x.data.amount) + " tUSD8</b> to " +
         esc(x.data.payeeName) +
         (expired ? ' · <b>Expired</b> ' + C.fmtTime(x.data.expiry) : ' · payable until ' + C.fmtTime(x.data.expiry)) +
         ' <button type="button" data-pay="' + i + '"' + payDis + ">Pay</button>" +
         ' <button type="button" data-sign="' + i + '"' + signDis + ">Sign gasless (owner)</button>" +
-        ' <button type="button" data-relay="' + i + '"' + relayDis + ">Relay gasless (agent)</button></p>";
+        ' <button type="button" data-relay="' + i + '"' + relayDis + ">Relay gasless (agent)</button>" +
+        ' <button type="button" data-link="' + i + '">Copy payment link</button></p>';
       if (auth) {
         html += '<p class="kv">Owner authorization for this invoice is signed and held in this page · valid until ' +
           C.fmtTime(auth.validBefore) + ".</p>";
       }
     });
-    if (unpaid.length) {
+    if (rows.length) {
       html += '<p class="kv">Gasless (EIP-3009) is a two-wallet flow: the <b>owner</b> signs an authorization off-chain — no transaction, no gas — ' +
         "and the <b>agent</b> relays it on-chain. Sign with the owner wallet first, then relay with the agent wallet; a wallet that is both owner and agent can do both steps.</p>";
     }
@@ -654,7 +688,7 @@
     box.innerHTML = html;
     box.querySelectorAll("[data-pay]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var x = unpaid[Number(btn.getAttribute("data-pay"))];
+        var x = rows[Number(btn.getAttribute("data-pay"))];
         var data = C.encodeCall("payInvoice(bytes32,uint256)",
           [{ type: "bytes32", value: x.orderId }, { type: "uint256", value: x.data.amount }]);
         walletSend(CONFIG.invoicePay, data, $("pay-result")).then(function () { loadAll(); })
@@ -663,14 +697,51 @@
     });
     box.querySelectorAll("[data-sign]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        onSignGasless(unpaid[Number(btn.getAttribute("data-sign"))]);
+        onSignGasless(rows[Number(btn.getAttribute("data-sign"))]);
       });
     });
     box.querySelectorAll("[data-relay]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        onRelayGasless(unpaid[Number(btn.getAttribute("data-relay"))]);
+        onRelayGasless(rows[Number(btn.getAttribute("data-relay"))]);
       });
     });
+    box.querySelectorAll("[data-link]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var x = rows[Number(btn.getAttribute("data-link"))];
+        var url = paymentLink(x.orderId);
+        var out = $("pay-result");
+        var show = function (ok) {
+          out.innerHTML = '<p class="kv' + (ok ? " ok" : "") + '">' +
+            (ok ? "Payment-request link copied: " : "Payment-request link: ") +
+            '<span class="mono">' + esc(url) + "</span></p>";
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(function () { show(true); }).catch(function () { show(false); });
+        } else show(false);
+      });
+    });
+    if (focusId && !state.linkScrolled) {
+      var fr = box.querySelector(".focusrow");
+      if (fr) { state.linkScrolled = true; fr.scrollIntoView({ block: "center" }); }
+    }
+  }
+
+  // ---- Payment-request links (?invoice=<orderId>) -----------------------------
+  function loadFocusInvoice() {
+    if (!LINK_ORDER_ID || state.linkStatus) return;
+    Promise.all([invoiceOf(LINK_ORDER_ID), receiptOf(LINK_ORDER_ID)]).then(function (r) {
+      var data = r[0], receipt = r[1];
+      if (!data.exists) { state.linkStatus = "missing"; }
+      else {
+        state.focusInvoice = { v: "v2", n: 0, label: "Payment-request invoice", orderId: LINK_ORDER_ID, data: data, receipt: receipt };
+        state.linkStatus = receipt.paid ? "paid" : "unpaid";
+      }
+      renderPayPanel();
+    }).catch(function () { state.linkStatus = "missing"; renderPayPanel(); });
+  }
+
+  function paymentLink(orderId) {
+    return window.location.origin + window.location.pathname + "?invoice=" + orderId;
   }
 
   // ---- Gasless payment (EIP-3009): owner signs off-chain, agent relays -------
@@ -716,7 +787,8 @@
         gaslessStore()[x.orderId] = { validAfter: 0n, validBefore: BigInt(validBefore), v: v, r: r, s: s };
         renderPayPanel();
         var out = $("pay-result");
-        out.innerHTML = '<p class="kv ok">Authorization signed by the owner for invoice v2 #' + x.n +
+        out.innerHTML = '<p class="kv ok">Authorization signed by the owner for ' +
+          esc(x.label || ("invoice v2 #" + x.n)) +
           " — the owner sent no transaction and paid no gas.</p>" +
           '<p class="kv">Nonce <span class="mono">' + esc(nonce.slice(0, 14)) + "…</span> · valid until " +
           C.fmtTime(BigInt(validBefore)) + '. Now connect the <b>agent</b> wallet and press “Relay gasless (agent)” for this invoice.</p>' +
@@ -826,6 +898,7 @@
   // ---- Boot ------------------------------------------------------------------
   function loadAll() {
     $("global-error").hidden = true;
+    loadFocusInvoice();
     return loadChainStatus()
       .then(function () {
         return Promise.all([
