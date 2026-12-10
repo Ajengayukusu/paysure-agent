@@ -153,12 +153,18 @@ check("agent tQDAY > 0", agentNative > 0n, true);
 {
   const seen = new Map();
   const targets = [
-    { v: "v1", address: CFG.invoicePayV1, from: CFG.deployBlockV1 },
-    { v: "v2", address: CFG.invoicePay, from: CFG.deployBlock },
+    { v: "v1", address: CFG.invoicePayV1, from: CFG.deployBlockV1, to: 3651201 },
+    { v: "v2", address: CFG.invoicePay, from: CFG.deployBlock, to: 3741963 },
   ];
   for (const t of targets) {
-    for (let from = t.from; from <= latest; from += 1000) {
-      const to = Math.min(from + 999, latest);
+    // same plan as demo/app.js since 10 Dec 2026: evidence window + recent tail
+    const ranges = [
+      { from: t.from, to: Math.min(t.to, latest) },
+      { from: Math.max(t.from, latest - 30000 + 1), to: latest },
+    ];
+    for (const r of ranges) {
+    for (let from = r.from; from <= r.to; from += 1000) {
+      const to = Math.min(from + 999, r.to);
       const logs = await rpc("eth_getLogs", [{ address: t.address, topics: [CFG.paidTopic],
         fromBlock: "0x" + from.toString(16), toBlock: "0x" + to.toString(16) }]);
       for (const log of logs) {
@@ -171,6 +177,7 @@ check("agent tQDAY > 0", agentNative > 0n, true);
           tx: log.transactionHash, payee: C.wordToAddress(dw[0]),
           status: C.hexToNum(log.blockNumber) <= finalized ? "Finalized" : "Seen" });
       }
+    }
     }
   }
   const pays = [...seen.values()].sort((a, b) => a.block - b.block);
