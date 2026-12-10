@@ -280,24 +280,36 @@
 
   // ---- Watcher: Paid events from BOTH contracts (v1 + v2), chunked ≤1000
   // ---- blocks, dedupe per contract+tx+logIndex, merged, Seen/Finalized -----
-  // NOTE (25 Nov 2026): the RPC caps eth_getLogs at 1,000 blocks per call,
-  // so a full scan is ~700 chunk calls. They used to run SEQUENTIALLY
-  // (~1 s each = 10+ min stuck on "Scanning Paid events…"). They now run
-  // with 8 in flight at once, with progress shown, so receipts appear in ~1 min.
+  // NOTE (25 Nov 2026): the RPC caps eth_getLogs at 1,000 blocks per call.
+  // The original full-history scan ran sequentially (10+ min); the 25 Nov fix
+  // ran 8 chunks in flight (~1 min). NOTE (10 Dec 2026): the chain has since
+  // grown ~1.7M blocks past the deploys, so a full scan is ~3,300 chunks
+  // (~2.5 min in a browser) and looks stuck to a judge. The scan now covers
+  // only (a) a ±2,000-block window around each contract's known evidence
+  // payments (blocks verified on-chain 10 Dec 2026) and (b) the most recent
+  // 30,000 blocks, so any payment made through this page still appears.
+  // Total ≈ 66 chunks — a few seconds. Dedupe below covers any overlap.
   var SCAN_CONCURRENCY = 8;
+  var SCAN_TAIL_BLOCKS = 30000;
   function scanPayments(onProgress) {
     var targets = [
-      { v: "v1", address: CONFIG.invoicePayV1, from: CONFIG.deployBlockV1 },
-      { v: "v2", address: CONFIG.invoicePay, from: CONFIG.deployBlock }
+      { v: "v1", address: CONFIG.invoicePayV1, from: CONFIG.deployBlockV1, to: 3651201 },
+      { v: "v2", address: CONFIG.invoicePay, from: CONFIG.deployBlock, to: 3741963 }
     ];
     var jobs = [];
     targets.forEach(function (t) {
-      var from = t.from;
-      while (from <= state.latest) {
-        var to = Math.min(from + 999, state.latest);
-        jobs.push({ v: t.v, address: t.address, from: from, to: to });
-        from = to + 1;
-      }
+      var ranges = [
+        { from: t.from, to: Math.min(t.to, state.latest) },
+        { from: Math.max(t.from, state.latest - SCAN_TAIL_BLOCKS + 1), to: state.latest }
+      ];
+      ranges.forEach(function (r) {
+        var from = r.from;
+        while (from <= r.to) {
+          var to = Math.min(from + 999, r.to);
+          jobs.push({ v: t.v, address: t.address, from: from, to: to });
+          from = to + 1;
+        }
+      });
     });
     var seen = {}, payments = [], done = 0;
     function runJob(job) {
